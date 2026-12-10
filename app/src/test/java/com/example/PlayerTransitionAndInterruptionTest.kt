@@ -934,7 +934,17 @@ class PlayerTransitionAndInterruptionTest {
     runBlocking {
       assertTrue(libraryVm.videoController.setupPin("123456"))
     }
-    Shadows.shadowOf(app.mainLooper).idle()
+    val authDeadline = System.currentTimeMillis() + 2_000L
+    while (System.currentTimeMillis() < authDeadline && !libraryVm.videoController.vaultLockState.value.isPinConfigured) {
+      Shadows.shadowOf(app.mainLooper).idle()
+      Thread.sleep(10L)
+    }
+    if (!libraryVm.videoController.vaultLockState.value.isUnlocked) {
+      runBlocking {
+        libraryVm.videoController.verifyPin("123456")
+      }
+      Shadows.shadowOf(app.mainLooper).idle()
+    }
     assertTrue(libraryVm.videoController.vaultLockState.value.isUnlocked)
     assertTrue(libraryVm.videoController.canPlayHiddenVideo(hiddenVideo))
 
@@ -996,6 +1006,101 @@ class PlayerTransitionAndInterruptionTest {
     composeRule.waitForIdle()
     assertNull(VideoPlaybackEngine.state.value.currentVideo)
     assertNull(VideoPlaybackEngine.player)
+  }
+
+  @Test
+  fun `SonvaApp stops Hidden Vault playback unconditionally on ON_STOP even when vaultLockState remains unlocked`() {
+    VideoLibraryController.defaultSealerForTesting = object : KeystoreSealer {
+      override fun seal(plaintext: ByteArray): SealedEnvelope = SealedEnvelope(
+        formatVersion = HiddenVaultCrypto.FORMAT_VERSION,
+        ivBase64 = Base64.encodeToString(byteArrayOf(1, 2, 3, 4), Base64.NO_WRAP),
+        ciphertextBase64 = Base64.encodeToString(plaintext.reversedArray(), Base64.NO_WRAP),
+      )
+
+      override fun unseal(envelope: SealedEnvelope): ByteArray =
+        Base64.decode(envelope.ciphertextBase64, Base64.NO_WRAP).reversedArray()
+
+      override fun deleteKey() {}
+    }
+
+    Shadows.shadowOf(app).grantPermissions(
+      android.Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
+      android.Manifest.permission.READ_MEDIA_AUDIO,
+    )
+    installTestRepo("hidden_vault_unconditional_on_stop_test")
+    runBlocking {
+      VideoPlaybackEngine.hydrateAndAwaitForTesting(app)
+    }
+    val hiddenFile = tempFolder.newFile("vault_unconditional_secret.mp4")
+    val hiddenVideo = sampleVideo2.copy(uri = Uri.fromFile(hiddenFile).toString())
+
+    val libraryVm = ViewModelProvider(composeRule.activity)[SonvaLibraryViewModel::class.java]
+    val playerVm = ViewModelProvider(composeRule.activity)[SonvaPlayerViewModel::class.java]
+    val auraVm = ViewModelProvider(composeRule.activity)[SonvaAuraViewModel::class.java]
+
+    runBlocking {
+      assertTrue(libraryVm.videoController.setupPin("123456"))
+    }
+    val authDeadline = System.currentTimeMillis() + 2_000L
+    while (System.currentTimeMillis() < authDeadline && !libraryVm.videoController.vaultLockState.value.isPinConfigured) {
+      Shadows.shadowOf(app.mainLooper).idle()
+      Thread.sleep(10L)
+    }
+    if (!libraryVm.videoController.vaultLockState.value.isUnlocked) {
+      runBlocking {
+        libraryVm.videoController.verifyPin("123456")
+      }
+      Shadows.shadowOf(app.mainLooper).idle()
+    }
+    assertTrue(libraryVm.videoController.vaultLockState.value.isUnlocked)
+
+    val lifecycleOwner = object : LifecycleOwner {
+      val registry = LifecycleRegistry(this).apply {
+        currentState = Lifecycle.State.RESUMED
+      }
+      override val lifecycle: Lifecycle get() = registry
+    }
+
+    composeRule.runOnUiThread {
+      VideoPlaybackEngine.openAndPlay(app, hiddenVideo, listOf(hiddenVideo), isHiddenVault = true)
+    }
+    Shadows.shadowOf(app.mainLooper).idle()
+    assertTrue(VideoPlaybackEngine.player?.playWhenReady == true)
+
+    composeRule.setContent {
+      CompositionLocalProvider(LocalLifecycleOwner provides lifecycleOwner) {
+        SonvaApp(
+          libraryVm = libraryVm,
+          playerVm = playerVm,
+          auraVm = auraVm,
+          testStartDestination = VideoPlayerRoute(hiddenVideo.id, fromHiddenVault = true),
+        )
+      }
+    }
+    composeRule.waitForIdle()
+
+    // Simulate auth-prompt / delayed-lock timing where onActivityStopped() leaves vaultLockState.isUnlocked == true
+    composeRule.runOnUiThread {
+      libraryVm.videoController.setAuthenticatingPromptActive(true)
+      lifecycleOwner.registry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
+      lifecycleOwner.registry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
+    }
+    Shadows.shadowOf(app.mainLooper).idle()
+
+    assertTrue(
+      "Simulated lock delay keeps isUnlocked == true in this race scenario",
+      libraryVm.videoController.vaultLockState.value.isUnlocked,
+    )
+    assertNull(
+      "Active Hidden Vault currentVideo must still stop unconditionally on ON_STOP",
+      VideoPlaybackEngine.state.value.currentVideo,
+    )
+    assertNull(
+      "Active Hidden Vault ExoPlayer must be stopped and released unconditionally on ON_STOP",
+      VideoPlaybackEngine.player,
+    )
+    assertFalse(VideoPlaybackEngine.state.value.playing)
+    libraryVm.videoController.setAuthenticatingPromptActive(false)
   }
 
   @Test

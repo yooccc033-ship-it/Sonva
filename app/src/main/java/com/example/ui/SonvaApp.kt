@@ -250,8 +250,7 @@ fun SonvaApp(
     val currentHiddenRoute = currentEntry?.destination?.hasRoute<VideoPlayerRoute>() == true &&
       runCatching { currentEntry.toRoute<VideoPlayerRoute>().fromHiddenVault }.getOrDefault(false)
     val isHiddenSession = currentHiddenRoute || com.example.playback.VideoPlaybackEngine.isCurrentSessionHiddenVault()
-    val vaultUnlocked = libraryVm.videoController.vaultLockState.value.isUnlocked
-    if (isHiddenSession && !vaultUnlocked && com.example.playback.VideoPlaybackEngine.hasActiveSessionOrPlayer()) {
+    if (isHiddenSession && com.example.playback.VideoPlaybackEngine.hasActiveSessionOrPlayer()) {
       playerVm.stopVideoSession()
     }
   }

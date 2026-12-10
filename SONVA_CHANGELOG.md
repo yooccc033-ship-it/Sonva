@@ -268,8 +268,8 @@
 ## [2026-12-10] — إغلاق الفجوات النهائية المستهدفة لـ `RM-09` (Final Targeted Gap Closure)
 
 ### الفجوات الثلاث المُغلقة والتعديلات المنفذة
-- **الفجوة 1 (حرجة — إيقاف تشغيل `Hidden Vault` فورياً عند `ON_STOP`):**
-  - `app/src/main/java/com/example/ui/SonvaApp.kt`: إيقاف جلسة الفيديو النشطة داخل `LifecycleEventEffect(Lifecycle.Event.ON_STOP)` عندما تكون الجلسة الحالية أو المسار الحالي تابعاً لـ `Hidden Vault` (`navController.currentBackStackEntry` أو `VideoPlaybackEngine.isCurrentSessionHiddenVault()`) ويكون القفل مفعّلاً (`!libraryVm.videoController.vaultLockState.value.isUnlocked`) مع وجود جلسة/مشغّل نشط (`VideoPlaybackEngine.hasActiveSessionOrPlayer()`), دون الاعتماد على `collectAsStateWithLifecycle()` الذي يتوقف عن التجميع دون `STARTED` ودون المساس بتشغيل الخلفية للفيديوهات العادية.
+- **الفجوة 1 (حرجة — إيقاف تشغيل `Hidden Vault` فورياً وبلا شرط عند `ON_STOP`):**
+  - `app/src/main/java/com/example/ui/SonvaApp.kt`: إيقاف جلسة الفيديو النشطة داخل `LifecycleEventEffect(Lifecycle.Event.ON_STOP)` عندما تكون الجلسة الحالية أو المسار الحالي تابعاً لـ `Hidden Vault` (`navController.currentBackStackEntry` أو `VideoPlaybackEngine.isCurrentSessionHiddenVault()`) مع وجود جلسة/مشغّل نشط (`VideoPlaybackEngine.hasActiveSessionOrPlayer()`), **بلا أي اعتماد على `vaultLockState.isUnlocked` أو `collectAsStateWithLifecycle()`** لمنع أي سباق مع تحديث حالة القفل (`isAuthenticatingPrompt` أو العمليات غير المتزامنة) ودون المساس بتشغيل الخلفية للفيديوهات العادية.
   - `app/src/main/java/com/example/ui/viewmodel/VideoLibraryController.kt`: إضافة `@VisibleForTesting @Volatile internal var defaultSealerForTesting: KeystoreSealer? = null` لتسهيل اختبار `Hidden Vault` تحت Robolectric.
 - **الفجوة 2 (منع الاتجاه العمودي المؤقت أثناء إعادة إنشاء العملية قبل تحميل DataStore):**
   - `app/src/main/java/com/example/ui/navigation/PlayerTransitionCoordinator.kt`: إضافة `resolveAppRequestedOrientationOrNull(...)` التي تعيد `null` عندما يكون `isVideoPlayerRoute && videoAutoRotateFullscreen == null && videoLandscapeOverride == null` للتمييز بين حالة التحميل الأولية وقيمة `false` المحفوظة فعلياً، مع الإبقاء على `videoLandscapeOverride` كأولوية عليا وتفويض `resolveAppRequestedOrientation(...)` إليها مع السقوط الافتراضي إلى `SCREEN_ORIENTATION_PORTRAIT`.
@@ -280,20 +280,20 @@
   - `app/src/main/java/com/example/playback/VideoPlaybackEngine.kt`: إضافة `sessionLock` للمزامنة حول `ensureServiceStarted`، `stopBackgroundServiceAndSession`، `attachSession`، `detachSession(session: MediaSession? = null)` (التحقق بالهوية `mediaSession === session` لمنع طمس الجلسة الجديدة بسبب `onDestroy` متأخر)، `stopAndReleaseSession`، و`simulateProcessDeathResetForTesting`؛ وإضافة `isCurrentSessionHiddenVault()` و`hasActiveSessionOrPlayer()`.
   - `app/src/main/java/com/example/playback/VideoPlaybackService.kt`: إضافة معرّف جلسة تسلسلي فريد (`sonva_video_session_<seq>`) عبر `AtomicInteger` لتفادي تعارض Media3 (`Session ID must be unique`) أثناء إعادة البدء السريع، وحراسة `onCreate()` ضد جلسات `Hidden Vault`، وتنظيف/فصل أي `mediaSession` قديم غير مطابق في `onStartCommand()` قبل إنشاء جلسة جديدة، وتمرير `localSession` إلى `VideoPlaybackEngine.detachSession(localSession)` في `onDestroy()`.
 - **الاختبارات (`app/src/test/java/com/example/PlayerTransitionAndInterruptionTest.kt`):**
-  - إضافة `5` اختبارات تراجع جديدة (ليصبح الإجمالي **`19`** اختباراً في الحزمة) تغطي `resolveAppRequestedOrientationOrNull`، منع الاتجاه العمودي المؤقت أثناء تحميل DataStore لـ `VideoPlayerRoute`، إيقاف `Hidden Vault` فورياً في `ON_STOP` قبل `ON_START` دون استئناف تلقائي، بقاء التشغيل الخلفي للفيديو العادي عبر `ON_STOP`، وثبات الجلسة الحية عند الانتقال السريع `normal(bg) -> hidden -> normal(bg)` و`onDestroy` المتأخر.
+  - إضافة `6` اختبارات تراجع جديدة (ليصبح الإجمالي **`20`** اختباراً في الحزمة) تغطي `resolveAppRequestedOrientationOrNull`، منع الاتجاه العمودي المؤقت أثناء تحميل DataStore لـ `VideoPlayerRoute`، إيقاف `Hidden Vault` فورياً في `ON_STOP` قبل `ON_START` دون استئناف تلقائي، الإيقاف غير المشروط لـ `Hidden Vault` على `ON_STOP` حتى عندما يبقى `vaultLockState.isUnlocked == true`، بقاء التشغيل الخلفي للفيديو العادي عبر `ON_STOP`، وثبات الجلسة الحية عند الانتقال السريع `normal(bg) -> hidden -> normal(bg)` و`onDestroy` المتأخر.
 
 ### التحقق والنتائج
 - `compile_applet`: **نجح (`Build succeeded - the applet is compiled`)**.
 - `./gradlew :app:testDebugUnitTest --tests "com.example.PlayerTransitionAndInterruptionTest" --tests "com.example.OrientationLockRobolectricTest" --tests "com.example.MiniPlayerMorphRobolectricTest" --tests "com.example.PlayitVideoPlayerRobolectricTest" --tests "com.example.StartupActivityRecreationRobolectricTest" --tests "com.example.VideoPositionPersistenceRobolectricTest" --tests "com.example.PlaybackMediaSessionNotificationTest" --tests "com.example.VideosAndHiddenVaultRobolectricTest" --rerun --console=plain`:
-  - **نجح `48/48` اختباراً عبر 8 حزم (`0` فشل، `0` أخطاء، `0` تجاوز)** خلال `38s`:
-    - `PlayerTransitionAndInterruptionTest`: `19/19` (`22.138s`)
-    - `OrientationLockRobolectricTest`: `3/3` (`1.467s`)
-    - `MiniPlayerMorphRobolectricTest`: `3/3` (`1.630s` -> `1.266s`)
-    - `PlayitVideoPlayerRobolectricTest`: `3/3` (`1.322s`)
-    - `StartupActivityRecreationRobolectricTest`: `2/2` (`1.240s`)
-    - `VideoPositionPersistenceRobolectricTest`: `8/8` (`1.482s`)
-    - `PlaybackMediaSessionNotificationTest`: `4/4` (`0.305s`)
-    - `VideosAndHiddenVaultRobolectricTest`: `6/6` (`1.985s`)
+  - **نجح `49/49` اختباراً عبر 8 حزم (`0` فشل، `0` أخطاء، `0` تجاوز)** خلال `1m 20s`:
+    - `PlayerTransitionAndInterruptionTest`: `20/20` (`37.188s`)
+    - `OrientationLockRobolectricTest`: `3/3` (`1.817s`)
+    - `MiniPlayerMorphRobolectricTest`: `3/3` (`1.336s`)
+    - `PlayitVideoPlayerRobolectricTest`: `3/3` (`2.452s`)
+    - `StartupActivityRecreationRobolectricTest`: `2/2` (`1.791s`)
+    - `VideoPositionPersistenceRobolectricTest`: `8/8` (`1.725s`)
+    - `PlaybackMediaSessionNotificationTest`: `4/4` (`0.426s`)
+    - `VideosAndHiddenVaultRobolectricTest`: `6/6` (`3.149s`)
 - اختبارات الأجهزة الفعلية: تبقى **`UNVERIFIED`** (لا يتوفر Emulator/ADB في بيئة الخادم).
 
 
